@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nexus-contracts"
+version = "0.1.0"
+description = "Versioned integration event contracts and stable shared primitives for NEXUS ORIGIN"
+requires-python = ">=3.13"
+dependencies = [
+    "pydantic>=2.9.0,<3.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
