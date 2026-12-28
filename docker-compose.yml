@@ -1,0 +1,164 @@
+name: nexus-origin
+
+networks:
+  nexus-net:
+    driver: bridge
+
+volumes:
+  mssql_data:
+  rabbitmq_data:
+  azurite_data:
+
+services:
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-CU22-ubuntu-22.04
+    profiles: ["core", "operations", "ai", "all"]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: "Developer"
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env}"
+    ports:
+      - "1433:1433"
+    volumes:
+      - mssql_data:/var/opt/mssql
+    networks:
+      - nexus-net
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -No -Q 'SELECT 1' || exit 1",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 25s
+
+  sql-init:
+    image: mcr.microsoft.com/mssql/server:2022-CU22-ubuntu-22.04
+    profiles: ["core", "operations", "ai", "all"]
+    depends_on:
+      mssql:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env}"
+      IDENTITY_APP_PASSWORD: "${IDENTITY_APP_PASSWORD:?Set IDENTITY_APP_PASSWORD in .env}"
+      IDENTITY_MIGRATOR_PASSWORD: "${IDENTITY_MIGRATOR_PASSWORD:?Set IDENTITY_MIGRATOR_PASSWORD in .env}"
+      SUPPLIER_APP_PASSWORD: "${SUPPLIER_APP_PASSWORD:?Set SUPPLIER_APP_PASSWORD in .env}"
+      SUPPLIER_MIGRATOR_PASSWORD: "${SUPPLIER_MIGRATOR_PASSWORD:?Set SUPPLIER_MIGRATOR_PASSWORD in .env}"
+      PROCUREMENT_APP_PASSWORD: "${PROCUREMENT_APP_PASSWORD:?Set PROCUREMENT_APP_PASSWORD in .env}"
+      PROCUREMENT_MIGRATOR_PASSWORD: "${PROCUREMENT_MIGRATOR_PASSWORD:?Set PROCUREMENT_MIGRATOR_PASSWORD in .env}"
+      DOCUMENT_APP_PASSWORD: "${DOCUMENT_APP_PASSWORD:?Set DOCUMENT_APP_PASSWORD in .env}"
+      DOCUMENT_MIGRATOR_PASSWORD: "${DOCUMENT_MIGRATOR_PASSWORD:?Set DOCUMENT_MIGRATOR_PASSWORD in .env}"
+      SHIPMENT_APP_PASSWORD: "${SHIPMENT_APP_PASSWORD:?Set SHIPMENT_APP_PASSWORD in .env}"
+      SHIPMENT_MIGRATOR_PASSWORD: "${SHIPMENT_MIGRATOR_PASSWORD:?Set SHIPMENT_MIGRATOR_PASSWORD in .env}"
+      INVENTORY_APP_PASSWORD: "${INVENTORY_APP_PASSWORD:?Set INVENTORY_APP_PASSWORD in .env}"
+      INVENTORY_MIGRATOR_PASSWORD: "${INVENTORY_MIGRATOR_PASSWORD:?Set INVENTORY_MIGRATOR_PASSWORD in .env}"
+      RISK_APP_PASSWORD: "${RISK_APP_PASSWORD:?Set RISK_APP_PASSWORD in .env}"
+      RISK_MIGRATOR_PASSWORD: "${RISK_MIGRATOR_PASSWORD:?Set RISK_MIGRATOR_PASSWORD in .env}"
+      AI_APP_PASSWORD: "${AI_APP_PASSWORD:?Set AI_APP_PASSWORD in .env}"
+      AI_MIGRATOR_PASSWORD: "${AI_MIGRATOR_PASSWORD:?Set AI_MIGRATOR_PASSWORD in .env}"
+    volumes:
+      - ./database/sql/init-databases.sql:/init/init-databases.sql:ro
+    networks:
+      - nexus-net
+    entrypoint: ["/bin/bash", "-euo", "pipefail", "-c"]
+    command:
+      - |
+        to_utf16le_hex() {
+          local var_name="$$1"
+          local raw="$${!var_name:-}"
+          if [ -z "$$raw" ]; then
+            echo "ERROR: Missing required environment variable $$var_name" >&2
+            exit 1
+          fi
+          local hex
+          hex="0x$$(printf '%s' "$$raw" | iconv -f UTF-8 -t UTF-16LE | od -An -tx1 -v | tr -d ' \n\r\t')"
+          if [[ ! "$$hex" =~ ^0x[0-9a-f]+$$ ]]; then
+            echo "ERROR: Failed to hex-encode $$var_name" >&2
+            exit 1
+          fi
+          export "$${var_name}_HEX=$$hex"
+          unset "$$var_name"
+        }
+
+        for var in \
+          IDENTITY_APP_PASSWORD IDENTITY_MIGRATOR_PASSWORD \
+          SUPPLIER_APP_PASSWORD SUPPLIER_MIGRATOR_PASSWORD \
+          PROCUREMENT_APP_PASSWORD PROCUREMENT_MIGRATOR_PASSWORD \
+          DOCUMENT_APP_PASSWORD DOCUMENT_MIGRATOR_PASSWORD \
+          SHIPMENT_APP_PASSWORD SHIPMENT_MIGRATOR_PASSWORD \
+          INVENTORY_APP_PASSWORD INVENTORY_MIGRATOR_PASSWORD \
+          RISK_APP_PASSWORD RISK_MIGRATOR_PASSWORD \
+          AI_APP_PASSWORD AI_MIGRATOR_PASSWORD; do
+          to_utf16le_hex "$$var"
+        done
+
+        export SQLCMDPASSWORD="$${MSSQL_SA_PASSWORD}"
+        unset MSSQL_SA_PASSWORD
+        exec /opt/mssql-tools18/bin/sqlcmd -S mssql,1433 -U sa -No -b -I -i /init/init-databases.sql
+
+  rabbitmq:
+    image: rabbitmq:4.4.2-management-alpine
+    profiles: ["core", "operations", "ai", "all"]
+    environment:
+      RABBITMQ_DEFAULT_USER: "${RABBITMQ_USER:?Set RABBITMQ_USER in .env}"
+      RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}"
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - nexus-net
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.33.0
+    profiles: ["core", "operations", "ai", "all"]
+    command:
+      [
+        "azurite",
+        "--blobHost",
+        "0.0.0.0",
+        "--queueHost",
+        "0.0.0.0",
+        "--tableHost",
+        "0.0.0.0",
+        "--location",
+        "/data",
+      ]
+    ports:
+      - "10000:10000"
+      - "10001:10001"
+      - "10002:10002"
+    volumes:
+      - azurite_data:/data
+    networks:
+      - nexus-net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "require('net').connect(10000,'127.0.0.1',()=>process.exit(0)).on('error',()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  gateway:
+    image: nginx:1.29.7-alpine
+    profiles: ["core", "operations", "ai", "all"]
+    ports:
+      - "8080:80"
+    networks:
+      - nexus-net
