@@ -9,6 +9,30 @@ volumes:
   rabbitmq_data:
   azurite_data:
 
+x-backend-env: &backend-env
+  ENVIRONMENT: "${ENVIRONMENT:-local}"
+  LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+  CORS_ORIGINS: "[]"
+  DB_POOL_SIZE: "${DB_POOL_SIZE:-5}"
+  DB_MAX_OVERFLOW: "${DB_MAX_OVERFLOW:-5}"
+  AUTH_ENABLED: "${AUTH_ENABLED:-true}"
+  SINGLE_TENANT_AUTH: "${SINGLE_TENANT_AUTH:-true}"
+  ENTRA_TENANT_ID: "${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID in .env}"
+  ENTRA_API_AUDIENCE: "${ENTRA_API_AUDIENCE:?Set ENTRA_API_AUDIENCE in .env}"
+  ENTRA_ISSUER: "${ENTRA_ISSUER:-}"
+  ENTRA_JWKS_URL: "${ENTRA_JWKS_URL:-}"
+  JWKS_TIMEOUT_SECONDS: "${JWKS_TIMEOUT_SECONDS:-5.0}"
+  RABBITMQ_URL: "${RABBITMQ_URL:?Set RABBITMQ_URL in .env}"
+  RABBITMQ_EXCHANGE: "${RABBITMQ_EXCHANGE:-nexus.events}"
+  RABBITMQ_DLX: "${RABBITMQ_DLX:-nexus.dlx}"
+  RABBITMQ_DLQ: "${RABBITMQ_DLQ:-nexus.dlq}"
+
+x-backend-depends: &backend-depends
+  sql-init:
+    condition: service_completed_successfully
+  rabbitmq-init:
+    condition: service_completed_successfully
+
 services:
   mssql:
     image: mcr.microsoft.com/mssql/server:2022-CU22-ubuntu-22.04
@@ -197,5 +221,187 @@ services:
     profiles: ["core", "operations", "ai", "all"]
     ports:
       - "8080:80"
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infra/nginx/proxy_common.inc:/etc/nginx/conf.d/proxy_common.inc:ro
     networks:
       - nexus-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    profiles: ["core", "operations", "ai", "all"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_PROXY_TARGET: "http://gateway:80"
+      VITE_API_BASE_URL: ""
+      VITE_ENTRA_CLIENT_ID: "${VITE_ENTRA_CLIENT_ID:-}"
+      VITE_ENTRA_TENANT_ID: "${VITE_ENTRA_TENANT_ID:-}"
+      VITE_ENTRA_API_SCOPE: "${VITE_ENTRA_API_SCOPE:-}"
+      VITE_ENTRA_REDIRECT_URI: "${VITE_ENTRA_REDIRECT_URI:-http://localhost:5173}"
+      CHOKIDAR_USEPOLLING: "true"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    networks:
+      - nexus-net
+
+  identity-service:
+    build:
+      context: .
+      dockerfile: backend/services/identity-service/Dockerfile
+    profiles: ["core", "operations", "ai", "all"]
+    depends_on: *backend-depends
+    environment:
+      <<: *backend-env
+      DATABASE_URL: "${IDENTITY_DATABASE_URL:?Set IDENTITY_DATABASE_URL in .env}"
+    networks:
+      - nexus-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/live', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  supplier-service:
+    build:
+      context: .
+      dockerfile: backend/services/supplier-service/Dockerfile
+    profiles: ["core", "operations", "ai", "all"]
+    depends_on: *backend-depends
+    environment:
+      <<: *backend-env
+      DATABASE_URL: "${SUPPLIER_DATABASE_URL:?Set SUPPLIER_DATABASE_URL in .env}"
+    networks:
+      - nexus-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health/live', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  procurement-service:
+    build:
+      context: .
+      dockerfile: backend/services/procurement-service/Dockerfile
+    profiles: ["operations", "all"]
+    depends_on: *backend-depends
+    environment:
+      <<: *backend-env
+      DATABASE_URL: "${PROCUREMENT_DATABASE_URL:?Set PROCUREMENT_DATABASE_URL in .env}"
+    networks:
+      - nexus-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health/live', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  document-service:
+    build:
+      context: .
+      dockerfile: backend/services/document-service/Dockerfile
+    profiles: ["operations", "all"]
+    depends_on:
+      <<: *backend-depends
+      azurite:
+        condition: service_healthy
+    environment:
+      <<: *backend-env
+      DATABASE_URL: "${DOCUMENT_DATABASE_URL:?Set DOCUMENT_DATABASE_URL in .env}"
+      AZURE_STORAGE_CONNECTION_STRING: "${DOCUMENT_STORAGE_CONNECTION_STRING:?Set DOCUMENT_STORAGE_CONNECTION_STRING in .env}"
+      AZURITE_BLOB_ENDPOINT: "${AZURITE_BLOB_ENDPOINT:-http://azurite:10000/devstoreaccount1}"
+    networks:
+      - nexus-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/health/live', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  shipment-service:
+    build:
+      context: .
+      dockerfile: backend/services/shipment-service/Dockerfile
+    profiles: ["operations", "all"]
+    depends_on: *backend-depends
+    environment:
+      <<: *backend-env
+      DATABASE_URL: "${SHIPMENT_DATABASE_URL:?Set SHIPMENT_DATABASE_URL in .env}"
+    networks:
+      - nexus-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/health/live', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  inventory-service:
+    build:
+      context: .
+      dockerfile: backend/services/inventory-service/Dockerfile
+    profiles: ["operations", "all"]
+    depends_on: *backend-depends
+    environment:
+      <<: *backend-env
+      DATABASE_URL: "${INVENTORY_DATABASE_URL:?Set INVENTORY_DATABASE_URL in .env}"
+    networks:
+      - nexus-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8006/health/live', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  risk-service:
+    build:
+      context: .
+      dockerfile: backend/services/risk-service/Dockerfile
+    profiles: ["ai", "all"]
+    depends_on: *backend-depends
+    environment:
+      <<: *backend-env
+      DATABASE_URL: "${RISK_DATABASE_URL:?Set RISK_DATABASE_URL in .env}"
+    networks:
+      - nexus-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8007/health/live', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  ai-orchestration-service:
+    build:
+      context: .
+      dockerfile: backend/services/ai-orchestration-service/Dockerfile
+    profiles: ["ai", "all"]
+    depends_on: *backend-depends
+    environment:
+      <<: *backend-env
+      DATABASE_URL: "${AI_DATABASE_URL:?Set AI_DATABASE_URL in .env}"
+    networks:
+      - nexus-net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8008/health/live', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
