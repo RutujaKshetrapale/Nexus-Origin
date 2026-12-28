@@ -119,6 +119,43 @@ services:
       retries: 5
       start_period: 15s
 
+  rabbitmq-init:
+    image: rabbitmq:4.4.2-management-alpine
+    profiles: ["core", "operations", "ai", "all"]
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      RABBITMQ_USER: "${RABBITMQ_USER:?Set RABBITMQ_USER in .env}"
+      RABBITMQ_PASSWORD: "${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}"
+    networks:
+      - nexus-net
+    entrypoint: ["/bin/sh", "-eu", "-c"]
+    command:
+      - |
+        export RABBITMQADMIN_BASE_URI="http://rabbitmq:15672/api"
+        export RABBITMQADMIN_USERNAME="$${RABBITMQ_USER}"
+        export RABBITMQADMIN_PASSWORD="$${RABBITMQ_PASSWORD}"
+        export RABBITMQADMIN_NON_INTERACTIVE_MODE="true"
+        unset RABBITMQ_USER RABBITMQ_PASSWORD
+
+        attempt=0
+        until rabbitmqadmin show overview >/dev/null 2>&1; do
+          attempt=$$((attempt + 1))
+          if [ "$$attempt" -ge 15 ]; then
+            echo "ERROR: RabbitMQ management API did not become ready in time" >&2
+            exit 1
+          fi
+          sleep 2
+        done
+
+        rabbitmqadmin declare exchange --name nexus.events --type topic --durable true --auto-delete false
+        rabbitmqadmin declare exchange --name nexus.dlx --type topic --durable true --auto-delete false
+        rabbitmqadmin declare queue --name nexus.dlq --type classic --durable true --auto-delete false
+        rabbitmqadmin declare binding --source nexus.dlx --destination-type queue --destination nexus.dlq --routing-key '#'
+        echo "Ensured RabbitMQ exchanges [nexus.events], [nexus.dlx], queue [nexus.dlq], and DLQ binding."
+
   azurite:
     image: mcr.microsoft.com/azure-storage/azurite:3.33.0
     profiles: ["core", "operations", "ai", "all"]

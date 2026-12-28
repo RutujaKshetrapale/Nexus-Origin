@@ -86,12 +86,26 @@ BEGIN
     DECLARE @RuntimeQuoted  NVARCHAR(258) = QUOTENAME(@RuntimeLogin);
     DECLARE @Sql            NVARCHAR(MAX);
 
-    -- 1. Create database if it does not already exist
+    -- 1. Create database if it does not already exist, and enforce isolation options
     IF DB_ID(@DatabaseName) IS NULL
     BEGIN
         SET @Sql = N'CREATE DATABASE ' + @DbQuoted + N';';
         EXEC sys.sp_executesql @Sql;
         PRINT N'Created database ' + @DbQuoted + N'.';
+    END;
+
+    IF EXISTS (SELECT 1 FROM sys.databases WHERE name = @DatabaseName AND is_db_chaining_on = 1)
+    BEGIN
+        SET @Sql = N'ALTER DATABASE ' + @DbQuoted + N' SET DB_CHAINING OFF;';
+        EXEC sys.sp_executesql @Sql;
+        PRINT N'WARNING: Disabled DB_CHAINING on ' + @DbQuoted + N'.';
+    END;
+
+    IF EXISTS (SELECT 1 FROM sys.databases WHERE name = @DatabaseName AND is_trustworthy_on = 1)
+    BEGIN
+        SET @Sql = N'ALTER DATABASE ' + @DbQuoted + N' SET TRUSTWORTHY OFF;';
+        EXEC sys.sp_executesql @Sql;
+        PRINT N'WARNING: Disabled TRUSTWORTHY on ' + @DbQuoted + N'.';
     END;
 
     -- 2. Create migrator login if missing; otherwise ensure DEFAULT_DATABASE without resetting password
@@ -136,16 +150,44 @@ BEGIN
         EXEC sys.sp_executesql @Sql;
     END;
 
-    -- 4. Map database users and grant least-privilege roles strictly inside the target database
-    DECLARE @MigratorQuotedSql NVARCHAR(516) = REPLACE(@MigratorQuoted, N'''', N'''''');
-    DECLARE @RuntimeQuotedSql  NVARCHAR(516) = REPLACE(@RuntimeQuoted, N'''', N'''''');
+    -- 3b. Remove any unexpected fixed server roles or excessive server-level grants
+    DECLARE @ExcessServerSql NVARCHAR(MAX) = N'';
+    SELECT @ExcessServerSql = @ExcessServerSql
+         + N'ALTER SERVER ROLE ' + QUOTENAME(rp.name) + N' DROP MEMBER ' + QUOTENAME(mp.name) + N';'
+         + N'PRINT N''WARNING: Removed unexpected server role ' + REPLACE(rp.name, N'''', N'''''') + N' from ' + REPLACE(mp.name, N'''', N'''''') + N'.'';'
+    FROM sys.server_role_members AS srm
+    JOIN sys.server_principals AS rp ON srm.role_principal_id = rp.principal_id
+    JOIN sys.server_principals AS mp ON srm.member_principal_id = mp.principal_id
+    WHERE mp.name IN (@MigratorLogin, @RuntimeLogin)
+      AND rp.type = 'R';
 
-    SET @Sql = N'
-    USE ' + @DbQuoted + N';
+    IF LEN(@ExcessServerSql) > 0
+        EXEC sys.sp_executesql @ExcessServerSql;
 
+    DECLARE @ExcessServerPermSql NVARCHAR(MAX) = N'';
+    SELECT @ExcessServerPermSql = @ExcessServerPermSql
+         + N'REVOKE ' + p.permission_name + N' FROM ' + QUOTENAME(pr.name) + N' CASCADE;'
+         + N'PRINT N''WARNING: Revoked unexpected server permission ' + REPLACE(p.permission_name, N'''', N'''''') + N' from ' + REPLACE(pr.name, N'''', N'''''') + N'.'';'
+    FROM sys.server_permissions AS p
+    JOIN sys.server_principals AS pr ON p.grantee_principal_id = pr.principal_id
+    WHERE pr.name IN (@MigratorLogin, @RuntimeLogin)
+      AND p.class = 100
+      AND p.state IN ('G', 'W')
+      AND p.permission_name NOT IN (N'CONNECT SQL');
+
+    IF LEN(@ExcessServerPermSql) > 0
+        EXEC sys.sp_executesql @ExcessServerPermSql;
+
+    -- 4. Map database users and enforce least-privilege roles strictly inside the target database
+    DECLARE @DbExec NVARCHAR(300) = @DbQuoted + N'.sys.sp_executesql';
+    DECLARE @DbParams NVARCHAR(100) = N'@pMigratorLogin SYSNAME, @pRuntimeLogin SYSNAME';
+
+    -- 4a. Ensure database users exist with matching login SID and default dbo schema, and revoke guest CONNECT
+    SET @Sql = CAST(N'' AS NVARCHAR(MAX)) + N'
     IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = @pMigratorLogin)
     BEGIN
-        EXEC(N''CREATE USER ' + @MigratorQuotedSql + N' FOR LOGIN ' + @MigratorQuotedSql + N' WITH DEFAULT_SCHEMA = [dbo];'');
+        DECLARE @CreateMig NVARCHAR(MAX) = N''CREATE USER '' + QUOTENAME(@pMigratorLogin) + N'' FOR LOGIN '' + QUOTENAME(@pMigratorLogin) + N'' WITH DEFAULT_SCHEMA = [dbo];'';
+        EXEC sys.sp_executesql @CreateMig;
     END
     ELSE IF EXISTS (
         SELECT 1
@@ -154,12 +196,14 @@ BEGIN
           AND (sid IS NULL OR sid <> SUSER_SID(@pMigratorLogin) OR default_schema_name IS NULL OR default_schema_name <> N''dbo'')
     )
     BEGIN
-        EXEC(N''ALTER USER ' + @MigratorQuotedSql + N' WITH LOGIN = ' + @MigratorQuotedSql + N', DEFAULT_SCHEMA = [dbo];'');
+        DECLARE @FixMig NVARCHAR(MAX) = N''ALTER USER '' + QUOTENAME(@pMigratorLogin) + N'' WITH LOGIN = '' + QUOTENAME(@pMigratorLogin) + N'', DEFAULT_SCHEMA = [dbo];'';
+        EXEC sys.sp_executesql @FixMig;
     END;
 
     IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = @pRuntimeLogin)
     BEGIN
-        EXEC(N''CREATE USER ' + @RuntimeQuotedSql + N' FOR LOGIN ' + @RuntimeQuotedSql + N' WITH DEFAULT_SCHEMA = [dbo];'');
+        DECLARE @CreateApp NVARCHAR(MAX) = N''CREATE USER '' + QUOTENAME(@pRuntimeLogin) + N'' FOR LOGIN '' + QUOTENAME(@pRuntimeLogin) + N'' WITH DEFAULT_SCHEMA = [dbo];'';
+        EXEC sys.sp_executesql @CreateApp;
     END
     ELSE IF EXISTS (
         SELECT 1
@@ -168,7 +212,8 @@ BEGIN
           AND (sid IS NULL OR sid <> SUSER_SID(@pRuntimeLogin) OR default_schema_name IS NULL OR default_schema_name <> N''dbo'')
     )
     BEGIN
-        EXEC(N''ALTER USER ' + @RuntimeQuotedSql + N' WITH LOGIN = ' + @RuntimeQuotedSql + N', DEFAULT_SCHEMA = [dbo];'');
+        DECLARE @FixApp NVARCHAR(MAX) = N''ALTER USER '' + QUOTENAME(@pRuntimeLogin) + N'' WITH LOGIN = '' + QUOTENAME(@pRuntimeLogin) + N'', DEFAULT_SCHEMA = [dbo];'';
+        EXEC sys.sp_executesql @FixApp;
     END;
 
     IF EXISTS (
@@ -182,20 +227,57 @@ BEGIN
     BEGIN
         REVOKE CONNECT FROM [guest];
     END;
+    ';
+    EXEC @DbExec @Sql, @DbParams, @pMigratorLogin = @MigratorLogin, @pRuntimeLogin = @RuntimeLogin;
 
-    -- Migrator permissions: schema DDL + data read/write (no db_owner)
+    -- 4b. Remove any stray sibling nexus_* users mapped to this database
+    SET @Sql = CAST(N'' AS NVARCHAR(MAX)) + N'
+    DECLARE @StrayUserSql NVARCHAR(MAX) = N'''';
+    SELECT @StrayUserSql = @StrayUserSql
+         + CASE
+             WHEN EXISTS (SELECT 1 FROM sys.schemas AS s WHERE s.principal_id = dp.principal_id)
+               OR EXISTS (SELECT 1 FROM sys.objects AS o WHERE o.principal_id = dp.principal_id)
+             THEN N''REVOKE CONNECT FROM '' + QUOTENAME(dp.name) + N''; PRINT N'' + QUOTENAME(N''WARNING: Revoked CONNECT from stray schema-owning user '' + dp.name, N'''''''') + N'';''
+             ELSE N''DROP USER '' + QUOTENAME(dp.name) + N''; PRINT N'' + QUOTENAME(N''WARNING: Dropped stray sibling user '' + dp.name, N'''''''') + N'';''
+           END
+    FROM sys.database_principals AS dp
+    WHERE dp.type IN (''S'', ''U'', ''G'')
+      AND dp.name LIKE N''nexus_%''
+      AND dp.name NOT IN (@pMigratorLogin, @pRuntimeLogin);
+
+    IF LEN(@StrayUserSql) > 0
+        EXEC sys.sp_executesql @StrayUserSql;
+    ';
+    EXEC @DbExec @Sql, @DbParams, @pMigratorLogin = @MigratorLogin, @pRuntimeLogin = @RuntimeLogin;
+
+    -- 4c. Enforce exact role memberships and permissions (grant missing, revoke excessive)
+    SET @Sql = CAST(N'' AS NVARCHAR(MAX)) + N'
     IF ISNULL(IS_ROLEMEMBER(N''db_ddladmin'', @pMigratorLogin), 0) <> 1
-        EXEC(N''ALTER ROLE [db_ddladmin] ADD MEMBER ' + @MigratorQuotedSql + N';'');
+    BEGIN
+        DECLARE @AddMigDdl NVARCHAR(MAX) = N''ALTER ROLE [db_ddladmin] ADD MEMBER '' + QUOTENAME(@pMigratorLogin) + N'';'';
+        EXEC sys.sp_executesql @AddMigDdl;
+    END;
     IF ISNULL(IS_ROLEMEMBER(N''db_datareader'', @pMigratorLogin), 0) <> 1
-        EXEC(N''ALTER ROLE [db_datareader] ADD MEMBER ' + @MigratorQuotedSql + N';'');
+    BEGIN
+        DECLARE @AddMigRead NVARCHAR(MAX) = N''ALTER ROLE [db_datareader] ADD MEMBER '' + QUOTENAME(@pMigratorLogin) + N'';'';
+        EXEC sys.sp_executesql @AddMigRead;
+    END;
     IF ISNULL(IS_ROLEMEMBER(N''db_datawriter'', @pMigratorLogin), 0) <> 1
-        EXEC(N''ALTER ROLE [db_datawriter] ADD MEMBER ' + @MigratorQuotedSql + N';'');
+    BEGIN
+        DECLARE @AddMigWrite NVARCHAR(MAX) = N''ALTER ROLE [db_datawriter] ADD MEMBER '' + QUOTENAME(@pMigratorLogin) + N'';'';
+        EXEC sys.sp_executesql @AddMigWrite;
+    END;
 
-    -- Runtime permissions: data read/write + EXECUTE only (zero DDL / admin)
     IF ISNULL(IS_ROLEMEMBER(N''db_datareader'', @pRuntimeLogin), 0) <> 1
-        EXEC(N''ALTER ROLE [db_datareader] ADD MEMBER ' + @RuntimeQuotedSql + N';'');
+    BEGIN
+        DECLARE @AddAppRead NVARCHAR(MAX) = N''ALTER ROLE [db_datareader] ADD MEMBER '' + QUOTENAME(@pRuntimeLogin) + N'';'';
+        EXEC sys.sp_executesql @AddAppRead;
+    END;
     IF ISNULL(IS_ROLEMEMBER(N''db_datawriter'', @pRuntimeLogin), 0) <> 1
-        EXEC(N''ALTER ROLE [db_datawriter] ADD MEMBER ' + @RuntimeQuotedSql + N';'');
+    BEGIN
+        DECLARE @AddAppWrite NVARCHAR(MAX) = N''ALTER ROLE [db_datawriter] ADD MEMBER '' + QUOTENAME(@pRuntimeLogin) + N'';'';
+        EXEC sys.sp_executesql @AddAppWrite;
+    END;
 
     IF NOT EXISTS (
         SELECT 1
@@ -207,15 +289,40 @@ BEGIN
           AND p.state IN (''G'', ''W'')
     )
     BEGIN
-        EXEC(N''GRANT EXECUTE TO ' + @RuntimeQuotedSql + N';'');
+        DECLARE @GrantExec NVARCHAR(MAX) = N''GRANT EXECUTE TO '' + QUOTENAME(@pRuntimeLogin) + N'';'';
+        EXEC sys.sp_executesql @GrantExec;
     END;
-    ';
 
-    EXEC sys.sp_executesql
-        @Sql,
-        N'@pMigratorLogin SYSNAME, @pRuntimeLogin SYSNAME',
-        @pMigratorLogin = @MigratorLogin,
-        @pRuntimeLogin  = @RuntimeLogin;
+    DECLARE @ExcessRoleSql NVARCHAR(MAX) = N'''';
+    SELECT @ExcessRoleSql = @ExcessRoleSql
+         + N''ALTER ROLE '' + QUOTENAME(rp.name) + N'' DROP MEMBER '' + QUOTENAME(mp.name) + N'';''
+         + N''PRINT N'' + QUOTENAME(N''WARNING: Removed unexpected role '' + rp.name + N'' from '' + mp.name, N'''''''') + N'';''
+    FROM sys.database_role_members AS drm
+    JOIN sys.database_principals AS rp ON drm.role_principal_id = rp.principal_id
+    JOIN sys.database_principals AS mp ON drm.member_principal_id = mp.principal_id
+    WHERE (mp.name = @pMigratorLogin AND rp.name NOT IN (N''db_ddladmin'', N''db_datareader'', N''db_datawriter''))
+       OR (mp.name = @pRuntimeLogin  AND rp.name NOT IN (N''db_datareader'', N''db_datawriter''));
+
+    IF LEN(@ExcessRoleSql) > 0
+        EXEC sys.sp_executesql @ExcessRoleSql;
+
+    DECLARE @ExcessDbPermSql NVARCHAR(MAX) = N'''';
+    SELECT @ExcessDbPermSql = @ExcessDbPermSql
+         + N''REVOKE '' + p.permission_name + N'' FROM '' + QUOTENAME(pr.name) + N'' CASCADE;''
+         + N''PRINT N'' + QUOTENAME(N''WARNING: Revoked unexpected database permission '' + p.permission_name + N'' from '' + pr.name, N'''''''') + N'';''
+    FROM sys.database_permissions AS p
+    JOIN sys.database_principals AS pr ON p.grantee_principal_id = pr.principal_id
+    WHERE p.class = 0
+      AND p.state IN (''G'', ''W'')
+      AND (
+            (pr.name = @pMigratorLogin AND p.permission_name NOT IN (N''CONNECT''))
+         OR (pr.name = @pRuntimeLogin  AND p.permission_name NOT IN (N''CONNECT'', N''EXECUTE''))
+      );
+
+    IF LEN(@ExcessDbPermSql) > 0
+        EXEC sys.sp_executesql @ExcessDbPermSql;
+    ';
+    EXEC @DbExec @Sql, @DbParams, @pMigratorLogin = @MigratorLogin, @pRuntimeLogin = @RuntimeLogin;
 
     PRINT N'Ensured database ' + @DbQuoted + N' and principals ' + @MigratorQuoted + N', ' + @RuntimeQuoted + N'.';
 END;

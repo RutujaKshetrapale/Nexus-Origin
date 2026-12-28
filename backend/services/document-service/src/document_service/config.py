@@ -13,6 +13,13 @@ class ServiceSettings(BaseServiceSettings):
         default="",
         validation_alias=AliasChoices("DATABASE_URL", "DOCUMENT_DATABASE_URL"),
     )
+    storage_connection_string: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "AZURE_STORAGE_CONNECTION_STRING",
+            "DOCUMENT_STORAGE_CONNECTION_STRING",
+        ),
+    )
 
 
 def get_settings() -> ServiceSettings:
