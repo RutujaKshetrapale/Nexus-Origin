@@ -79,6 +79,7 @@ jobs:
       - name: Run shared-library tests
         env:
           ENVIRONMENT: test
+          AUTH_ENABLED: "false"
         run: |
           python -m pytest \
             backend/libs/nexus-contracts/tests \
@@ -88,6 +89,7 @@ jobs:
       - name: Run microservice test suites
         env:
           ENVIRONMENT: test
+          AUTH_ENABLED: "false"
         run: |
           for svc in \
             identity-service \
@@ -130,6 +132,17 @@ jobs:
           for placeholder, val in replacements.items():
               raw = raw.replace(placeholder, val)
           raw = re.sub(r"<your-[^>]+>", "CiLocalPlaceholder123", raw)
+
+          unresolved = [
+              line.split("=", 1)[0].strip()
+              for line in raw.splitlines()
+              if line.strip() and not line.lstrip().startswith("#") and re.search(r"<[^>]+>", line)
+          ]
+          if unresolved:
+              raise SystemExit(
+                  f"Unresolved placeholders remain in CI .env for: {', '.join(unresolved)}"
+              )
+
           pathlib.Path(".env").write_text(raw, encoding="utf-8")
           PY
 

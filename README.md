@@ -5,8 +5,10 @@ Enterprise Supply Chain Intelligence Platform built with a local-first microserv
 ## Implementation Status
 
 - **Stage 1 (Completed):** Repository foundation, Architecture Decision Records (ADRs) and Entra ID authentication docs, `nexus-common` and `nexus-contracts` shared libraries, eight runnable FastAPI service skeletons, per-service Alembic migration directories, and the React + TypeScript + Vite SPA scaffold.
-- **Stage 2 (Implemented — Infrastructure & Compose Foundation):** Docker Compose profiles (`core`, `operations`, `ai`, `all`), SQL Server 2022 + idempotent database/principal provisioning (`database/sql/init-databases.sql`), RabbitMQ (`nexus.events`, `nexus.dlx`, `nexus.dlq`), Azurite storage emulator, Nginx API Gateway, Vite `/api` proxy, local auth-disabled and Entra-authenticated development modes, and GitHub Actions CI workflow. *(Note: Full Docker runtime verification requires an active Docker Desktop daemon with sufficient host RAM.)*
-- **Stage 3 (Planned):** Domain schemas, Alembic migrations, messaging/storage adapters, and business module implementation.
+- **Stage 2 (Infrastructure Implemented — Runtime Validation Pending Local Docker Daemon):** Docker Compose profiles (`core`, `operations`, `ai`, `all`), SQL Server 2022 + idempotent database/principal provisioning (`database/sql/init-databases.sql`), RabbitMQ (`nexus.events`, `nexus.dlx`, `nexus.dlq`), Azurite storage emulator, Nginx API Gateway, Vite `/api` proxy, local auth-disabled and Entra-authenticated development modes, and GitHub Actions CI workflow are implemented in the repository.
+  - **Validated:** Frontend tests/lint/build, backend shared-library and all eight service unit test suites (`ENVIRONMENT=test`, `AUTH_ENABLED=false`), and `docker compose --profile <profile> config -q` across `core`, `operations`, `ai`, and `all`.
+  - **Not yet runtime-validated locally:** Live container startup, `sql-init` / `rabbitmq-init` execution, Nginx-to-backend proxying, and local Docker image builds require a running Docker Desktop daemon with sufficient host RAM (image builds also run in GitHub Actions CI).
+- **Stage 3 (Not Started):** Domain schemas, Alembic migrations, messaging/storage adapters, and business module implementation.
 
 ## Technology Stack
 
@@ -191,10 +193,10 @@ npm run lint
 npm run build
 ```
 
-For Python shared-library and service unit tests from a local virtual environment (with `nexus-contracts`, `nexus-common`, and service `src` on `PYTHONPATH` or editable-installed):
+For Python shared-library and service unit tests from a local virtual environment (with `nexus-contracts`, `nexus-common`, and service `src` on `PYTHONPATH` or editable-installed; service `tests/conftest.py` sets `ENVIRONMENT=test` and `AUTH_ENABLED=false` deterministically without relying on `.env`):
 
 ```bash
-pytest backend/libs/nexus-contracts/tests backend/libs/nexus-common/tests
+ENVIRONMENT=test AUTH_ENABLED=false pytest backend/libs/nexus-contracts/tests backend/libs/nexus-common/tests
 pytest backend/services/identity-service/tests
 ```
 

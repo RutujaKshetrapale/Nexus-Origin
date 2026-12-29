@@ -1,6 +1,7 @@
 """Comprehensive unit tests for nexus_common security, readiness, and logging."""
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 import uuid
 
@@ -443,3 +444,29 @@ def test_correlation_id_validation_and_problem_details() -> None:
     invalid_resp = client.get("/boom", headers={CORRELATION_ID_HEADER: "bad value!"})
     assert invalid_resp.headers[CORRELATION_ID_HEADER] != "bad value!"
     uuid.UUID(invalid_resp.headers[CORRELATION_ID_HEADER])
+
+
+def test_base_settings_env_isolation_and_test_auth_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for var in (
+        "ENVIRONMENT",
+        "AUTH_ENABLED",
+        "ENTRA_TENANT_ID",
+        "ENTRA_API_AUDIENCE",
+        "ENTRA_ISSUER",
+        "ENTRA_JWKS_URL",
+        "DATABASE_URL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    monkeypatch.setenv("ENVIRONMENT", "test")
+    with pytest.raises(ValueError, match="ENTRA_TENANT_ID and ENTRA_API_AUDIENCE"):
+        BaseServiceSettings(service_name="svc")
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    settings = BaseServiceSettings(service_name="svc")
+    assert settings.environment == "test"
+    assert settings.auth_enabled is False
