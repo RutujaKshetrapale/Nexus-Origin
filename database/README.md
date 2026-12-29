@@ -11,4 +11,4 @@ Each of the eight microservices owns an independent logical database (`nexus_<se
 - `database/risk-service/` (`nexus_risk`)
 - `database/ai-orchestration-service/` (`nexus_ai`)
 
-Migrations must execute using dedicated per-service **migrator credentials** (`MIGRATION_DATABASE_URL`), never runtime application credentials or SQL administrator accounts. Local SQL initialization scripts will be added in Stage 2.
+Migrations must execute using dedicated per-service **migrator credentials** (`MIGRATION_DATABASE_URL`), never runtime application credentials or SQL administrator accounts. Local SQL Server 2022 database and least-privilege principal provisioning is handled idempotently by `database/sql/init-databases.sql` via the `sql-init` service in `docker-compose.yml`.

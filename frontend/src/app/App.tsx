@@ -27,7 +27,7 @@ export function App() {
                     title="Platform Overview"
                     serviceName="api-gateway"
                     endpoint="/api/v1/*"
-                    description="Stage 1 frontend scaffold wired for Microsoft Entra ID OIDC and eight bounded microservices."
+                    description="NEXUS ORIGIN frontend workspace wired for Microsoft Entra ID OIDC and eight bounded microservices."
                   />
                 }
               />

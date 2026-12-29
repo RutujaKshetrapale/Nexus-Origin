@@ -1,6 +1,6 @@
 # Local Messaging (RabbitMQ) and Object Storage (Azurite) Architecture
 
-This document describes the Stage 2 local infrastructure for asynchronous domain messaging (**RabbitMQ**) and Azure Blob Storage emulation (**Azurite**), and how both map to managed Azure services in production (see [ADR-003](file:///c:/Users/admin/Desktop/Projects/Nexus/docs/architecture/adr-003-messaging-rabbitmq-vs-service-bus.md)).
+This document describes the Stage 2 local infrastructure for asynchronous domain messaging (**RabbitMQ**) and Azure Blob Storage emulation (**Azurite**), and how both map to managed Azure services in production (see [ADR-003](./adr-003-messaging-rabbitmq-vs-service-bus.md)).
 
 ## 1. Local RabbitMQ Architecture
 
@@ -9,7 +9,7 @@ This document describes the Stage 2 local infrastructure for asynchronous domain
   - **AMQP endpoint:** `rabbitmq:5672` (container-to-container on `nexus-net`) / `localhost:5672` (host)
   - **Management UI & HTTP API:** `http://rabbitmq:15672` (internal) / `http://localhost:15672` (host)
   - **Persistence:** Docker volume `rabbitmq_data:/var/lib/rabbitmq`
-  - **Health check:** `rabbitmq-diagnostics -q ping`
+  - **Health check:** `nc -z 127.0.0.1 5672 && wget -q -O /dev/null http://127.0.0.1:15672/`
   - **Credentials:** Environment-driven via `RABBITMQ_USER` and `RABBITMQ_PASSWORD` in `.env` (never committed).
 - **`rabbitmq-init` (`rabbitmq:4.4.2-management-alpine`, `restart: "no"`)**
   - Waits for `rabbitmq` health and Management API readiness, then idempotently declares the shared exchange and dead-letter topology without hardcoding credentials or creating premature business queues.
