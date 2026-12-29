@@ -49,9 +49,23 @@ Every backend microservice validates incoming `Authorization: Bearer <access_tok
 | Application user profile (`oid` mapping) | No | Yes |
 | Multi-tenant org memberships & RBAC permissions | No | Yes |
 
-## 4. Local Development Configuration & CORS
+## 4. Local Development Modes & CORS
 
-1. Copy root `.env.example` to `.env` and `frontend/.env.example` to `frontend/.env`.
-2. Populate real values for `ENTRA_TENANT_ID`, `ENTRA_API_CLIENT_ID`, `VITE_ENTRA_CLIENT_ID`, `VITE_ENTRA_TENANT_ID`, and `VITE_ENTRA_API_SCOPE` in the gitignored `.env` files. When Entra authentication is enabled in the frontend, `VITE_ENTRA_API_SCOPE` is mandatory and fails configuration clearly if missing, empty, or left as a placeholder (there is no fallback to `User.Read`).
-3. For isolated local health/unit tests where a live Entra ID tenant is unavailable, `AUTH_ENABLED=false` is permitted **only** when `ENVIRONMENT=local` or `ENVIRONMENT=test`. Services fail fast at startup if `AUTH_ENABLED=false` is used in `staging`, `production`, or any other environment.
-4. For local frontend development, Vite proxies `/api/*` to the API Gateway (`http://localhost:8080`). In Stage 2+ and production, the API Gateway acts as the authoritative CORS enforcement boundary.
+NEXUS ORIGIN supports two local development authentication modes (configured via `.env` and `frontend/.env`):
+
+### Mode 1: Local Development Without Entra Registration (Default Local Mode)
+1. Copy root `.env.example` to `.env` and populate the local infrastructure passwords (SQL Server, RabbitMQ, Azurite).
+2. Keep `ENVIRONMENT=local`, `AUTH_ENABLED=false`, and empty `ENTRA_*` / `VITE_ENTRA_*` values.
+   - `AUTH_ENABLED=false` is permitted **only** when `ENVIRONMENT=local` or `ENVIRONMENT=test`. Services fail fast at startup if `AUTH_ENABLED=false` is used in `staging`, `production`, or any other environment.
+   - Empty `ENTRA_TENANT_ID` and `ENTRA_API_AUDIENCE` are permitted **only** when `AUTH_ENABLED=false` in `local` or `test`.
+   - Backend endpoints protected by `require_scopes(..., "access_as_user")` inject a deterministic local-dev principal (`00000000-0000-0000-0000-000000000000`) so local container/integration workflows run without a tenant registration.
+   - The frontend enters its unconfigured-authentication state (`Entra ID: Awaiting .env setup`) without invoking MSAL redirect or `User.Read` fallbacks.
+
+### Mode 2: Entra-Authenticated Development (Real App Registration)
+1. Create the API and SPA app registrations described in Section 1.
+2. In `.env` (and `frontend/.env` when running Vite outside Docker), set `AUTH_ENABLED=true` and populate real non-placeholder values for `ENTRA_TENANT_ID`, `ENTRA_API_CLIENT_ID`, `ENTRA_API_AUDIENCE`, `ENTRA_ISSUER`, `ENTRA_JWKS_URL`, `VITE_ENTRA_CLIENT_ID`, `VITE_ENTRA_TENANT_ID`, and `VITE_ENTRA_API_SCOPE`.
+   - When `AUTH_ENABLED=true`, unresolved `<your-...>` placeholders and empty `ENTRA_TENANT_ID` / `ENTRA_API_AUDIENCE` values are rejected at service startup in all environments (including `local` and `test`).
+   - In the frontend, `VITE_ENTRA_API_SCOPE` is mandatory whenever Entra authentication is enabled and fails configuration clearly if missing, empty, or left as a placeholder (there is no fallback to `User.Read`).
+
+### CORS & Vite Proxy
+- For local frontend development, Vite proxies `/api/*` to the API Gateway (`http://gateway:80` inside Compose, `http://localhost:8080` on the host). In Stage 2+ and production, the API Gateway acts as the authoritative CORS enforcement boundary.

@@ -135,7 +135,7 @@ def create_auth_dependency(
             single_tenant=single_tenant,
             jwks_timeout_seconds=jwks_timeout_seconds,
         )
-        if auth_enabled and tenant_id and audience
+        if auth_enabled
         else None
     )
 

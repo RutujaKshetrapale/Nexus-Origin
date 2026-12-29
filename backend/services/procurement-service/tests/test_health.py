@@ -8,7 +8,15 @@ from procurement_service.main import create_app
 
 
 def test_liveness_and_unconfigured_readiness_returns_503() -> None:
-    app = create_app(ServiceSettings(auth_enabled=True, database_url=""))
+    app = create_app(
+        ServiceSettings(
+            _env_file=None,
+            auth_enabled=True,
+            entra_tenant_id="test-tenant",
+            entra_api_audience="api://nexus-test",
+            database_url="",
+        )
+    )
     client = TestClient(app)
 
     live = client.get("/health/live")

@@ -17,8 +17,8 @@ x-backend-env: &backend-env
   DB_MAX_OVERFLOW: "${DB_MAX_OVERFLOW:-5}"
   AUTH_ENABLED: "${AUTH_ENABLED:-true}"
   SINGLE_TENANT_AUTH: "${SINGLE_TENANT_AUTH:-true}"
-  ENTRA_TENANT_ID: "${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID in .env}"
-  ENTRA_API_AUDIENCE: "${ENTRA_API_AUDIENCE:?Set ENTRA_API_AUDIENCE in .env}"
+  ENTRA_TENANT_ID: "${ENTRA_TENANT_ID:-}"
+  ENTRA_API_AUDIENCE: "${ENTRA_API_AUDIENCE:-}"
   ENTRA_ISSUER: "${ENTRA_ISSUER:-}"
   ENTRA_JWKS_URL: "${ENTRA_JWKS_URL:-}"
   JWKS_TIMEOUT_SECONDS: "${JWKS_TIMEOUT_SECONDS:-5.0}"
@@ -42,7 +42,7 @@ services:
       MSSQL_PID: "Developer"
       MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env}"
     ports:
-      - "1433:1433"
+      - "127.0.0.1:1433:1433"
     volumes:
       - mssql_data:/var/opt/mssql
     networks:
@@ -53,10 +53,10 @@ services:
           "CMD-SHELL",
           "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -No -Q 'SELECT 1' || exit 1",
         ]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 25s
+      interval: 15s
+      timeout: 15s
+      retries: 20
+      start_period: 60s
 
   sql-init:
     image: mcr.microsoft.com/mssql/server:2022-CU22-ubuntu-22.04
@@ -130,18 +130,18 @@ services:
       RABBITMQ_DEFAULT_USER: "${RABBITMQ_USER:?Set RABBITMQ_USER in .env}"
       RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}"
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     networks:
       - nexus-net
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 15s
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 5672 && wget -q -O /dev/null http://127.0.0.1:15672/"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 45s
 
   rabbitmq-init:
     image: rabbitmq:4.4.2-management-alpine
@@ -196,9 +196,9 @@ services:
         "/data",
       ]
     ports:
-      - "10000:10000"
-      - "10001:10001"
-      - "10002:10002"
+      - "127.0.0.1:10000:10000"
+      - "127.0.0.1:10001:10001"
+      - "127.0.0.1:10002:10002"
     volumes:
       - azurite_data:/data
     networks:
@@ -220,7 +220,7 @@ services:
     image: nginx:1.29.7-alpine
     profiles: ["core", "operations", "ai", "all"]
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     volumes:
       - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./infra/nginx/proxy_common.inc:/etc/nginx/conf.d/proxy_common.inc:ro
@@ -242,7 +242,7 @@ services:
       gateway:
         condition: service_healthy
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     environment:
       VITE_API_PROXY_TARGET: "http://gateway:80"
       VITE_API_BASE_URL: ""
@@ -256,6 +256,12 @@ services:
       - /app/node_modules
     networks:
       - nexus-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5173/"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
 
   identity-service:
     build:

@@ -56,4 +56,23 @@ describe('resolveEntraConfig', () => {
     assert.equal(placeholders.enabled, false)
     assert.equal(placeholders.apiScope, '')
   })
+
+  it('rejects partial Entra configuration when only clientId or tenantId is set', () => {
+    assert.throws(
+      () =>
+        resolveEntraConfig({
+          clientId: '11111111-1111-1111-1111-111111111111',
+          tenantId: '',
+        }),
+      /Incomplete Microsoft Entra ID configuration/,
+    )
+    assert.throws(
+      () =>
+        resolveEntraConfig({
+          clientId: '',
+          tenantId: '22222222-2222-2222-2222-222222222222',
+        }),
+      /Incomplete Microsoft Entra ID configuration/,
+    )
+  })
 })

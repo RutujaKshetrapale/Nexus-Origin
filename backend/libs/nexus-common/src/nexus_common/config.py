@@ -58,22 +58,22 @@ class BaseServiceSettings(BaseSettings):
                 "allow_unconfigured_db_in_tests=true is permitted only when ENVIRONMENT is 'test'."
             )
 
-        for field_name in (
-            "entra_tenant_id",
-            "entra_api_audience",
-            "entra_issuer",
-            "entra_jwks_url",
-        ):
-            val = getattr(self, field_name)
-            if contains_placeholder(val):
-                raise ValueError(
-                    f"Configuration field '{field_name}' contains an unresolved placeholder value."
-                )
+        if self.auth_enabled:
+            for field_name in (
+                "entra_tenant_id",
+                "entra_api_audience",
+                "entra_issuer",
+                "entra_jwks_url",
+            ):
+                val = getattr(self, field_name)
+                if contains_placeholder(val):
+                    raise ValueError(
+                        f"Configuration field '{field_name}' contains an unresolved placeholder value."
+                    )
 
-        if self.auth_enabled and env not in ALLOWED_AUTH_DISABLED_ENVS:
             if not self.entra_tenant_id.strip() or not self.entra_api_audience.strip():
                 raise ValueError(
-                    "ENTRA_TENANT_ID and ENTRA_API_AUDIENCE are required in deployed environments."
+                    "ENTRA_TENANT_ID and ENTRA_API_AUDIENCE are required when AUTH_ENABLED=true."
                 )
 
         return self

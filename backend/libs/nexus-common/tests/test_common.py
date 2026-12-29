@@ -51,7 +51,12 @@ def _issue_token(**overrides: object) -> str:
 def test_auth_disabled_rejected_outside_local_and_test() -> None:
     for env in ("staging", "production", "prod", "uat"):
         with pytest.raises(ValueError, match="AUTH_ENABLED=false"):
-            BaseServiceSettings(service_name="svc", environment=env, auth_enabled=False)
+            BaseServiceSettings(
+                _env_file=None,
+                service_name="svc",
+                environment=env,
+                auth_enabled=False,
+            )
 
         with pytest.raises(RuntimeError, match="AUTH_ENABLED=false"):
             create_auth_dependency(
@@ -65,7 +70,12 @@ def test_auth_disabled_rejected_outside_local_and_test() -> None:
 def test_auth_disabled_allowed_in_local_and_test() -> None:
     for env in ("local", "test"):
         settings = BaseServiceSettings(
-            service_name="svc", environment=env, auth_enabled=False
+            _env_file=None,
+            service_name="svc",
+            environment=env,
+            auth_enabled=False,
+            entra_tenant_id="",
+            entra_api_audience="",
         )
         assert settings.auth_enabled is False
 
@@ -79,7 +89,9 @@ def test_auth_disabled_allowed_in_local_and_test() -> None:
 
         @app.get("/me")
         async def me(
-            principal: AuthenticatedPrincipal = Depends(get_principal),
+            principal: AuthenticatedPrincipal = Depends(
+                require_scopes(get_principal, "access_as_user")
+            ),
         ) -> dict[str, str]:
             return {"oid": principal.entra_oid}
 
@@ -89,11 +101,54 @@ def test_auth_disabled_allowed_in_local_and_test() -> None:
         assert resp.json()["oid"] == "00000000-0000-0000-0000-000000000000"
 
 
+def test_empty_entra_config_rejected_when_auth_enabled() -> None:
+    for env in ("local", "test", "staging", "production"):
+        with pytest.raises(ValueError, match="ENTRA_TENANT_ID and ENTRA_API_AUDIENCE"):
+            BaseServiceSettings(
+                _env_file=None,
+                service_name="svc",
+                environment=env,
+                auth_enabled=True,
+                entra_tenant_id="",
+                entra_api_audience="",
+            )
+
+        with pytest.raises(ValueError, match="ENTRA_TENANT_ID and ENTRA_API_AUDIENCE"):
+            BaseServiceSettings(
+                _env_file=None,
+                service_name="svc",
+                environment=env,
+                auth_enabled=True,
+                entra_tenant_id="tenant-123",
+                entra_api_audience="   ",
+            )
+
+    with pytest.raises(ValueError, match="tenant_id"):
+        create_auth_dependency(
+            auth_enabled=True,
+            tenant_id="",
+            audience="api://nexus-api",
+            environment="local",
+        )
+
+
 def test_placeholder_config_rejected() -> None:
     with pytest.raises(ValueError, match="placeholder"):
         BaseServiceSettings(
+            _env_file=None,
             service_name="svc",
+            auth_enabled=True,
             entra_tenant_id="<your-entra-tenant-id>",
+            entra_api_audience="api://nexus-api",
+        )
+
+    with pytest.raises(ValueError, match="placeholder"):
+        BaseServiceSettings(
+            _env_file=None,
+            service_name="svc",
+            auth_enabled=True,
+            entra_tenant_id="tenant-123",
+            entra_api_audience="api://<your-api-app-client-id>",
         )
 
     with pytest.raises(ValueError, match="placeholder"):
@@ -101,6 +156,19 @@ def test_placeholder_config_rejected() -> None:
             tenant_id="<your-entra-tenant-id>",
             audience="api://nexus-api",
         )
+
+
+def test_valid_entra_config_accepted() -> None:
+    settings = BaseServiceSettings(
+        _env_file=None,
+        service_name="svc",
+        environment="local",
+        auth_enabled=True,
+        entra_tenant_id="11111111-1111-1111-1111-111111111111",
+        entra_api_audience="api://22222222-2222-2222-2222-222222222222",
+    )
+    assert settings.auth_enabled is True
+    assert settings.entra_tenant_id == "11111111-1111-1111-1111-111111111111"
 
 
 def test_readiness_returns_503_when_missing_or_unavailable(
@@ -136,8 +204,10 @@ def test_readiness_returns_503_when_missing_or_unavailable(
 def test_allow_unconfigured_db_override_restricted_to_test() -> None:
     with pytest.raises(ValueError, match="ENVIRONMENT is 'test'"):
         BaseServiceSettings(
+            _env_file=None,
             service_name="svc",
             environment="production",
+            auth_enabled=True,
             allow_unconfigured_db_in_tests=True,
             entra_tenant_id="tenant-123",
             entra_api_audience="api://nexus-api",
